@@ -9,23 +9,27 @@ public class HandGrabHandler : MonoBehaviour
     [SerializeField] private float fuerzaLanzamiento = 15f;
     [SerializeField] private float fuerzaSaltoTrepar = 8f;
 
-    //alzar el brazo
+    // Alzar el brazo
     [SerializeField] private ConfigurableJoint hombroJoint;
     [SerializeField] private Vector3 anguloLevantar = new Vector3(-90f, 0f, 0f);
     [SerializeField] private float velocidadLevantar = 10f;
+
+    [Header("UI de Agarre")]
+    [SerializeField] private IndicadorAgarre indicadorAgarre;
+    [SerializeField] private Sprite spriteBotella;
 
     private Quaternion rotacionInicial; // Guarda la pose natural del brazo al empezar
 
     private void Start()
     {
-        // raíz del personaje y su Rigidbody principal
+        // Raíz del personaje y su Rigidbody principal
         playerRoot = transform.root;
         playerRootRB = playerRoot.GetComponent<Rigidbody>();
 
-        // precision para que los objetos que se agarren o de lo que este agarrado no tiemble. 
+        // Precisión para que los objetos que se agarren o de lo que esté agarrado no tiemble
         GetComponent<Rigidbody>().solverIterations = 255;
 
-        //rotación original del hombro para saber cómo bajar el brazo luego
+        // Rotación original del hombro para saber cómo bajar el brazo luego
         if (hombroJoint != null)
         {
             rotacionInicial = hombroJoint.targetRotation;
@@ -34,12 +38,14 @@ public class HandGrabHandler : MonoBehaviour
 
     private void Update()
     {
-        // calcula el ángulo levantado, si no vuelve al inicial
+        bool puedeUsarManos = TutorialManager.PuedeAgarrar && !CinematicaIntroNivel.EnCinematica && !TutorialManager.JugadorCongelado;
+
+        // Calcula el ángulo levantado; si está bloqueado o suelta clic derecho, vuelve al inicial
         if (hombroJoint != null)
         {
             Quaternion meta = rotacionInicial;
 
-            if (Input.GetMouseButton(1))
+            if (puedeUsarManos && Input.GetMouseButton(1))
             {
                 meta = rotacionInicial * Quaternion.Euler(anguloLevantar);
             }
@@ -49,14 +55,14 @@ public class HandGrabHandler : MonoBehaviour
 
         if (fixedJoint == null) return;
 
-        if (Input.GetMouseButtonUp(1))
+        if (!puedeUsarManos || Input.GetMouseButtonUp(1))
         {
             SoltarObjeto();
         }
         else if (Input.GetMouseButtonDown(0))
         {
-            Rigidbody objetoAgarrado = fixedJoint.connectedBody; 
-            SoltarObjeto(); 
+            Rigidbody objetoAgarrado = fixedJoint.connectedBody;
+            SoltarObjeto();
 
             if (objetoAgarrado != null)
             {
@@ -64,7 +70,7 @@ public class HandGrabHandler : MonoBehaviour
                 objetoAgarrado.AddForce(direccion * fuerzaLanzamiento, ForceMode.Impulse);
             }
         }
-        else if (Input.GetKeyDown(KeyCode.Space))
+        else if (Input.GetKeyDown(KeyCode.Space) && TutorialManager.PuedeSaltar)
         {
             playerRootRB.AddForce(Vector3.up * fuerzaSaltoTrepar, ForceMode.Impulse);
         }
@@ -72,12 +78,19 @@ public class HandGrabHandler : MonoBehaviour
 
     private void OnCollisionStay(Collision collision)
     {
-        if (Input.GetMouseButton(1) && fixedJoint == null && collision.transform.root != playerRoot)
+        if (TutorialManager.PuedeAgarrar && !CinematicaIntroNivel.EnCinematica && !TutorialManager.JugadorCongelado && Input.GetMouseButton(1) && fixedJoint == null && collision.transform.root != playerRoot)
         {
             if (collision.collider.TryGetComponent(out Rigidbody otroRB))
             {
                 fixedJoint = gameObject.AddComponent<FixedJoint>();
-                fixedJoint.connectedBody = otroRB; 
+                fixedJoint.connectedBody = otroRB;
+
+                // Solo activamos la UI si el objeto agarrado tiene el script ObjetoDistraccion
+                ObjetoDistraccion distraccion = collision.collider.GetComponentInParent<ObjetoDistraccion>();
+                if (distraccion != null && indicadorAgarre != null)
+                {
+                    indicadorAgarre.ActivarAgarre(spriteBotella);
+                }
             }
         }
     }
@@ -86,8 +99,12 @@ public class HandGrabHandler : MonoBehaviour
     {
         if (fixedJoint != null)
         {
-            Destroy(fixedJoint); 
-            fixedJoint = null;   
+            Destroy(fixedJoint);
+            fixedJoint = null;
+            if (indicadorAgarre != null)
+            {
+                indicadorAgarre.DesactivarAgarre();
+            }
         }
     }
 }

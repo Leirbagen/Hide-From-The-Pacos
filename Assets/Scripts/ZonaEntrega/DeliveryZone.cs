@@ -66,7 +66,11 @@ public class DeliveryZone : MonoBehaviour
     {
         partidaGanada = true;
 
-        if (panelVictoria != null)
+        if (EstadisticasNivelManager.Instance != null)
+        {
+            EstadisticasNivelManager.Instance.CompletarNivelConVictoria();
+        }
+        else if (panelVictoria != null)
         {
             panelVictoria.SetActive(true);
         }

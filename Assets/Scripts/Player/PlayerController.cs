@@ -10,18 +10,25 @@ public class PlayerController : MonoBehaviour
     [SerializeField] private Slider barraCansancio;
     [SerializeField] private GameObject panelGameOver;
 
-    //movimiento
-    [SerializeField] private float walkSpeed = 2f;
-    [SerializeField] private float runSpeed = 4f;
-    [SerializeField] private float walkForce = 40f;
-    [SerializeField] private float runForce = 70f;
+    [Header("Movimiento")]
+    [SerializeField] private float walkSpeed = 3f;
+    [SerializeField] private float runSpeed = 5.5f;
+    [SerializeField] private float aceleracion = 25f;
+    [SerializeField] private float frenado = 12f;
+    [SerializeField] private float velocidadGiro = 500f;
 
-    //ragdoll
+    [Header("Salto y Testeo")]
+    [SerializeField] private bool saltoInfinito = false;
+    [SerializeField] private float fuerzaSalto = 10f;
+    [SerializeField] private float distanciaDeteccionSuelo = 0.65f;
+    [SerializeField] private LayerMask capaSuelo = ~0;
+
+    [Header("Ragdoll")]
     [SerializeField] private float standSpringForce = 100f;
     [SerializeField] private float crouchSpringForce = 5f;
     [SerializeField] private float standUpSmoothness = 4f;
 
-    //tropiezo
+    [Header("Tropiezo")]
     [SerializeField] private float maxRunTime = 3f;
     [SerializeField] private float tripDuration = 5f;
 
@@ -33,32 +40,40 @@ public class PlayerController : MonoBehaviour
     private bool isTripped;
     private bool isArrested;
 
-    private float currentActiveSpeed;
-    private float currentActiveForce;
     private float currentSpringForce;
     private float runTimer;
     private float tripTimer;
+    private float tiempoDesdeUltimoSalto = 1f;
+    private const float COOLDOWN_SALTO = 0.15f;
 
     private void Start()
     {
-        currentActiveSpeed = walkSpeed;
-        currentActiveForce = walkForce;
         currentSpringForce = standSpringForce;
     }
 
     private void Update()
     {
-        if (isArrested) return;
+        if (isArrested || CinematicaIntroNivel.EnCinematica || TutorialManager.JugadorCongelado)
+        {
+            moveInputVector = Vector2.zero;
+            isRunning = false;
+            isCrouching = false;
+            isJumpButtonPressed = false;
+            return;
+        }
 
-        moveInputVector.x = Input.GetAxis("Horizontal");
-        moveInputVector.y = Input.GetAxis("Vertical");
-        moveInputVector = Vector2.ClampMagnitude(moveInputVector, 1f); // Evita que corra más rápido en diagonal
+        moveInputVector.x = Input.GetAxisRaw("Horizontal");
+        moveInputVector.y = Input.GetAxisRaw("Vertical");
+        moveInputVector = Vector2.ClampMagnitude(moveInputVector, 1f);
 
-        if (Input.GetKeyDown(KeyCode.Space)) isJumpButtonPressed = true;
-        isRunning = Input.GetKey(KeyCode.LeftShift);
-        isCrouching = Input.GetKey(KeyCode.C);
+        if (Input.GetKeyDown(KeyCode.Space) && (TutorialManager.PuedeSaltar || saltoInfinito))
+        {
+            isJumpButtonPressed = true;
+        }
 
-        // verifica si se canso o no
+        isRunning = Input.GetKey(KeyCode.LeftShift) && TutorialManager.PuedeCorrer;
+        isCrouching = Input.GetKey(KeyCode.C) && TutorialManager.PuedeAgacharse;
+
         if (isTripped)
         {
             tripTimer -= Time.deltaTime;
@@ -69,11 +84,9 @@ public class PlayerController : MonoBehaviour
         }
         else
         {
-            // si corre y se esta moviendo, que suba el valor y se canse
             if (isRunning && moveInputVector.magnitude > 0f)
             {
                 runTimer += Time.deltaTime;
-                //si supera el tiempo permitido de correr se cae
                 if (runTimer >= maxRunTime)
                 {
                     isTripped = true;
@@ -83,7 +96,6 @@ public class PlayerController : MonoBehaviour
             }
             else
             {
-                // si no que recupere
                 if (runTimer > 0f)
                 {
                     runTimer -= Time.deltaTime;
@@ -95,12 +107,10 @@ public class PlayerController : MonoBehaviour
         {
             if (isTripped)
             {
-                //mientras esta en el suelo, que se vaya llenando de nuevo la barra
                 barraCansancio.value = 1f - (tripTimer / tripDuration);
             }
             else
             {
-                // si corre que se disminuya la barra
                 barraCansancio.value = 1f - (runTimer / maxRunTime);
             }
         }
@@ -108,8 +118,10 @@ public class PlayerController : MonoBehaviour
 
     private void FixedUpdate()
     {
+        tiempoDesdeUltimoSalto += Time.fixedDeltaTime;
         bool isDown = isCrouching || isTripped || isArrested;
 
+        // 1. Control del resorte del Ragdoll
         if (isDown)
         {
             currentSpringForce = Mathf.Lerp(currentSpringForce, crouchSpringForce, Time.fixedDeltaTime * 15f);
@@ -131,53 +143,107 @@ public class PlayerController : MonoBehaviour
         drive.positionSpring = currentSpringForce;
         mainJoint.slerpDrive = drive;
 
-        isGrounded = Physics.Raycast(rigidBody3D.position, Vector3.down, 0.6f);
+        // 2. Detección de suelo ignorando el propio ragdoll y gravedad extra en el aire
+        isGrounded = VerificarSuelo();
         if (!isGrounded)
         {
             rigidBody3D.AddForce(Vector3.down * 10f);
         }
 
+        // 3. Rotación hacia donde camina
         if (moveInputVector.magnitude > 0f && !isArrested)
         {
             Vector3 direccionMirada = new Vector3(moveInputVector.x, 0f, -moveInputVector.y);
             Quaternion rotacionMeta = Quaternion.LookRotation(direccionMirada);
-            mainJoint.targetRotation = Quaternion.RotateTowards(mainJoint.targetRotation, rotacionMeta, Time.fixedDeltaTime * 300f);
+            mainJoint.targetRotation = Quaternion.RotateTowards(mainJoint.targetRotation, rotacionMeta, Time.fixedDeltaTime * velocidadGiro);
         }
 
+        // 4. Movimiento y frenado controlado
         float targetSpeed = walkSpeed;
-        float targetForce = walkForce;
-
         if (isDown)
         {
-            targetSpeed = 2f;
-            targetForce = 15f;
+            targetSpeed = 1.5f;
         }
         else if (isRunning)
         {
             targetSpeed = runSpeed;
-            targetForce = runForce;
         }
 
-        Vector3 velocidadPlana = new Vector3(rigidBody3D.linearVelocity.x, 0f, rigidBody3D.linearVelocity.z);
+        Vector3 velocidadActualPlana = new Vector3(rigidBody3D.linearVelocity.x, 0f, rigidBody3D.linearVelocity.z);
+        Vector3 direccionInput = new Vector3(-moveInputVector.x, 0f, -moveInputVector.y);
+        Vector3 velocidadDeseada = direccionInput * targetSpeed;
 
-        if (velocidadPlana.magnitude < targetSpeed)
+        if (isArrested || CinematicaIntroNivel.EnCinematica || TutorialManager.JugadorCongelado)
         {
-            rigidBody3D.AddForce(transform.forward * moveInputVector.magnitude * targetForce);
+            velocidadDeseada = Vector3.zero;
         }
 
+        Vector3 diferenciaVelocidad = velocidadDeseada - velocidadActualPlana;
+
+        float fuerzaAplicar = frenado;
+        if (moveInputVector.magnitude > 0f && !isArrested)
+        {
+            fuerzaAplicar = aceleracion;
+        }
+
+        if (isDown)
+        {
+            fuerzaAplicar = fuerzaAplicar * 0.4f;
+        }
+
+        rigidBody3D.AddForce(diferenciaVelocidad * fuerzaAplicar, ForceMode.Acceleration);
+
+        // 5. Salto normal o infinito para pruebas
         if (isJumpButtonPressed)
         {
-            if (isGrounded && !isDown)
+            bool puedeSaltarNormal = isGrounded && !isDown && tiempoDesdeUltimoSalto >= COOLDOWN_SALTO;
+
+            if (saltoInfinito || puedeSaltarNormal)
             {
-                rigidBody3D.AddForce(Vector3.up * 10f, ForceMode.Impulse);
+                if (saltoInfinito)
+                {
+                    Vector3 vel = rigidBody3D.linearVelocity;
+                    vel.y = 0f;
+                    rigidBody3D.linearVelocity = vel;
+                }
+
+                rigidBody3D.AddForce(Vector3.up * fuerzaSalto, ForceMode.Impulse);
+                tiempoDesdeUltimoSalto = 0f;
+                isGrounded = false;
             }
+
             isJumpButtonPressed = false;
         }
     }
 
+    private bool VerificarSuelo()
+    {
+        RaycastHit[] impactos = Physics.RaycastAll(
+            rigidBody3D.position,
+            Vector3.down,
+            distanciaDeteccionSuelo,
+            capaSuelo,
+            QueryTriggerInteraction.Ignore
+        );
+
+        for (int i = 0; i < impactos.Length; i++)
+        {
+            if (!impactos[i].collider.transform.IsChildOf(transform.root))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     public void ArrestarJugador()
     {
-        if (isArrested) return;
+        if (isArrested)
+        {
+            return;
+        }
+
         isArrested = true;
         isRunning = false;
         moveInputVector = Vector2.zero;
@@ -185,8 +251,8 @@ public class PlayerController : MonoBehaviour
         if (panelGameOver != null)
         {
             panelGameOver.SetActive(true);
-            Cursor.lockState = CursorLockMode.None; 
-            Cursor.visible = true;                  
+            Cursor.lockState = CursorLockMode.None;
+            Cursor.visible = true;
         }
     }
 }

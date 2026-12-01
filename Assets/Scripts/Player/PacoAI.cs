@@ -10,27 +10,32 @@ public class PacoAI : MonoBehaviour
     [Header("Navegación y Velocidades")]
     public float radioDePatrulla = 15f;
     public float velocidadPatrulla = 1.8f;
-    public float velocidadPersecucion = 3.2f; 
+    public float velocidadPersecucion = 3.2f;
     public float velocidadBusqueda = 2.5f;
+    public float aceleracionNormal = 12f;
+    public float aceleracionPersecucion = 60f;
     private NavMeshAgent agente;
 
     [Header("Tiempos de Escape")]
-    public float tiempoParaPerderJugador = 4f; // Segundos fuera de vista para que se rinda
-    public float velocidadParpadeo = 8f;       // Velocidad del parpadeo naranja
+    public float tiempoParaPerderJugador = 4f;
+    public float velocidadParpadeo = 8f;
     private float temporizadorBusqueda = 0f;
+    private float temporizadorActualizacionRuta = 0f;
+    private float temporizadorGraciaVision = 0f;
     private Vector3 ultimaPosicionVista;
 
     [Header("Configuración del Cono de Visión")]
     public float distanciaVision = 7f;
     [Range(10, 180)] public float anguloVision = 75f;
+    public float alturaMaxDeteccion = 1.1f;
     public int resolucionCono = 30;
     public LayerMask capaObstaculos;
     public MeshFilter mallaConoFiltro;
 
     [Header("Colores del Cono")]
-    public Color colorPatrulla = new Color(1f, 0.9f, 0f, 0.35f);   // Amarillo
-    public Color colorAlerta = new Color(1f, 0f, 0f, 0.5f);        // Rojo
-    public Color colorBusqueda = new Color(1f, 0.45f, 0f, 0.45f);  // Naranja
+    public Color colorPatrulla = new Color(1f, 0.9f, 0f, 0.35f);
+    public Color colorAlerta = new Color(1f, 0f, 0f, 0.5f);
+    public Color colorBusqueda = new Color(1f, 0.45f, 0f, 0.45f);
 
     [Header("Referencias del Jugador")]
     public Transform objetivoJugador;
@@ -42,6 +47,8 @@ public class PacoAI : MonoBehaviour
     void Start()
     {
         agente = GetComponent<NavMeshAgent>();
+        agente.angularSpeed = 720f;
+        agente.acceleration = aceleracionNormal;
 
         mallaVision = new Mesh();
         mallaVision.name = "MallaConoVision";
@@ -62,31 +69,59 @@ public class PacoAI : MonoBehaviour
         }
 
         colorActualCono = colorPatrulla;
-        IrAPuntoAleatorio();
+
+        if (agente != null && agente.enabled && agente.isOnNavMesh)
+        {
+            IrAPuntoAleatorio();
+        }
     }
 
     void Update()
     {
-        if (estadoActual == Estado.ArrestoCompletado) return;
+        if (estadoActual == Estado.ArrestoCompletado)
+        {
+            return;
+        }
+
+        if (agente == null || !agente.enabled || !agente.isOnNavMesh)
+        {
+            DibujarConoDeVision();
+            return;
+        }
+
+        if (CinematicaIntroNivel.EnCinematica)
+        {
+            agente.isStopped = true;
+            return;
+        }
+        agente.isStopped = false;
 
         bool viendoAlJugador = EstaViendoAlJugador();
 
         // 1. LÓGICA DE ESTADOS SEGÚN VISIÓN
         if (viendoAlJugador)
         {
-            // Si lo ve (desde Patrulla o desde Búsqueda), lo persigue en ROJO
+            if (estadoActual != Estado.Persiguiendo)
+            {
+                EstadisticasNivelManager.Instance?.RegistrarDeteccion();
+                temporizadorActualizacionRuta = 0f;
+            }
+
             estadoActual = Estado.Persiguiendo;
             ultimaPosicionVista = objetivoJugador.position;
             temporizadorBusqueda = tiempoParaPerderJugador;
+            temporizadorGraciaVision = 0.25f;
             colorActualCono = colorAlerta;
         }
-        else
+        else if (estadoActual == Estado.Persiguiendo)
         {
-            // Si lo estaba persiguiendo y acaba de salir del cono o cubrirse tras una pared
-            if (estadoActual == Estado.Persiguiendo)
+            temporizadorGraciaVision -= Time.deltaTime;
+            if (temporizadorGraciaVision <= 0f)
             {
                 estadoActual = Estado.Buscando;
-                agente.SetDestination(ultimaPosicionVista); // Va al último lugar donde lo vio
+                agente.autoBraking = true;
+                agente.acceleration = aceleracionNormal;
+                agente.SetDestination(ultimaPosicionVista);
             }
         }
 
@@ -94,6 +129,8 @@ public class PacoAI : MonoBehaviour
         if (estadoActual == Estado.Patrullando)
         {
             agente.speed = velocidadPatrulla;
+            agente.acceleration = aceleracionNormal;
+            agente.autoBraking = true;
             colorActualCono = colorPatrulla;
 
             if (!agente.pathPending && agente.remainingDistance < 0.5f)
@@ -104,22 +141,38 @@ public class PacoAI : MonoBehaviour
         else if (estadoActual == Estado.Persiguiendo)
         {
             agente.speed = velocidadPersecucion;
-            if (objetivoJugador != null)
+            agente.acceleration = aceleracionPersecucion;
+            agente.angularSpeed = 720f;
+            agente.autoBraking = false;
+            agente.stoppingDistance = 0f;
+
+            temporizadorActualizacionRuta -= Time.deltaTime;
+            if (objetivoJugador != null && temporizadorActualizacionRuta <= 0f)
             {
-                agente.SetDestination(objetivoJugador.position);
+                temporizadorActualizacionRuta = 0.05f;
+
+                NavMeshHit hit;
+                if (NavMesh.SamplePosition(objetivoJugador.position, out hit, 2.5f, NavMesh.AllAreas))
+                {
+                    agente.SetDestination(hit.position);
+                }
+                else
+                {
+                    agente.SetDestination(objetivoJugador.position);
+                }
             }
         }
         else if (estadoActual == Estado.Buscando)
         {
             agente.speed = velocidadBusqueda;
+            agente.acceleration = aceleracionNormal;
+            agente.autoBraking = true;
             temporizadorBusqueda -= Time.deltaTime;
 
-            // Efecto de parpadeo naranja (alterna entre naranja brillante y naranja muy tenue)
             float onda = (Mathf.Sin(Time.time * velocidadParpadeo) + 1f) * 0.5f;
             Color naranjaTenue = new Color(colorBusqueda.r, colorBusqueda.g, colorBusqueda.b, 0.12f);
             colorActualCono = Color.Lerp(naranjaTenue, colorBusqueda, onda);
 
-            // Si llega a la última posición vista, mira un poco alrededor y si se acaba el tiempo vuelve a patrullar
             if (temporizadorBusqueda <= 0f)
             {
                 estadoActual = Estado.Patrullando;
@@ -132,27 +185,36 @@ public class PacoAI : MonoBehaviour
         DibujarConoDeVision();
     }
 
-    // Devuelve TRUE solo si el jugador está dentro del rango, dentro del ángulo y SIN paredes en medio
     bool EstaViendoAlJugador()
     {
-        if (objetivoJugador == null) return false;
+        if (objetivoJugador == null)
+        {
+            return false;
+        }
+
+        float diferenciaAltura = Mathf.Abs(objetivoJugador.position.y - transform.position.y);
+        if (diferenciaAltura > alturaMaxDeteccion)
+        {
+            return false;
+        }
 
         Vector3 direccionAlJugador = (objetivoJugador.position - transform.position);
-        direccionAlJugador.y = 0;
+        direccionAlJugador.y = 0f;
         float distancia = direccionAlJugador.magnitude;
 
-        if (distancia > distanciaVision) return false;
+        if (distancia > distanciaVision)
+        {
+            return false;
+        }
 
-        float angulo = Vector3.Angle(transform.forward, direccionAlJugador.normalized);
-        if (angulo > anguloVision * 0.5f) return false;
+        Vector3 dirHorizontal = direccionAlJugador.normalized;
+        float angulo = Vector3.Angle(transform.forward, dirHorizontal);
+        if (angulo > anguloVision * 0.5f)
+        {
+            return false;
+        }
 
-        Vector3 origenRayo = transform.position + Vector3.up * 0.5f;
-        Vector3 destinoRayo = objetivoJugador.position + Vector3.up * 0.5f;
-        Vector3 dirRayo = (destinoRayo - origenRayo).normalized;
-        float distanciaReal = Vector3.Distance(origenRayo, destinoRayo);
-
-        // Si el rayo choca con una pared de la capa Obstaculos, NO lo está viendo
-        if (Physics.Raycast(origenRayo, dirRayo, distanciaReal, capaObstaculos))
+        if (Physics.Raycast(transform.position, dirHorizontal, distancia, capaObstaculos))
         {
             return false;
         }
@@ -162,6 +224,11 @@ public class PacoAI : MonoBehaviour
 
     void IrAPuntoAleatorio()
     {
+        if (agente == null || !agente.enabled || !agente.isOnNavMesh)
+        {
+            return;
+        }
+
         Vector3 direccionAleatoria = Random.insideUnitSphere * radioDePatrulla;
         direccionAleatoria += transform.position;
 
@@ -174,7 +241,10 @@ public class PacoAI : MonoBehaviour
 
     void DibujarConoDeVision()
     {
-        if (mallaConoFiltro == null) return;
+        if (mallaConoFiltro == null)
+        {
+            return;
+        }
 
         int pasos = Mathf.RoundToInt(resolucionCono);
         float pasoAngulo = anguloVision / pasos;
@@ -223,14 +293,47 @@ public class PacoAI : MonoBehaviour
 
     private void OnCollisionEnter(Collision collision)
     {
-        if (estadoActual == Estado.ArrestoCompletado) return;
+        if (estadoActual == Estado.ArrestoCompletado)
+        {
+            return;
+        }
 
         PlayerController player = collision.transform.root.GetComponent<PlayerController>();
         if (player != null)
         {
             estadoActual = Estado.ArrestoCompletado;
-            agente.isStopped = true;
+            if (agente != null && agente.enabled && agente.isOnNavMesh)
+            {
+                agente.isStopped = true;
+            }
             player.ArrestarJugador();
         }
+    }
+
+    public bool InvestigarSonido(Vector3 posicionSonido)
+    {
+        if (agente == null || !agente.enabled || !agente.isOnNavMesh)
+        {
+            return false;
+        }
+
+        if (estadoActual == Estado.Persiguiendo || estadoActual == Estado.ArrestoCompletado)
+        {
+            return false;
+        }
+
+        NavMeshHit hit;
+        if (NavMesh.SamplePosition(posicionSonido, out hit, 3f, NavMesh.AllAreas))
+        {
+            estadoActual = Estado.Buscando;
+            agente.autoBraking = true;
+            agente.acceleration = aceleracionNormal;
+            ultimaPosicionVista = hit.position;
+            temporizadorBusqueda = tiempoParaPerderJugador;
+            agente.SetDestination(hit.position);
+            return true;
+        }
+
+        return false;
     }
 }

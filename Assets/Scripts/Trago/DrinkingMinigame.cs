@@ -1,3 +1,4 @@
+using System.Collections;
 using UnityEngine;
 using UnityEngine.UI;
 using TMPro;
@@ -18,22 +19,28 @@ public class DrinkingMinigame : MonoBehaviour
     [Header("Efectos Visuales (Pantalla)")]
     public Color colorExito = new Color(0f, 1f, 0f, 0.4f);
     public Color colorFallo = new Color(1f, 0f, 0f, 0.4f);
-    public float duracionFlash = 0.5f; // Lo reduje a 0.5 para que los destellos continuos sean rápidos y dinámicos
+    public float duracionFlash = 0.5f;
 
     [Header("Efectos de Letras (Dinamismo)")]
-    public float radioMovimiento = 100f; // Cuántos píxeles se puede alejar del centro
-    public float multiplicadorEscala = 1.8f; // A qué tamaño "salta" la letra al acertar
-    public float suavidadEscala = 15f; // Qué tan rápido vuelve al tamaño normal
+    public float radioMovimiento = 100f;
+    public float multiplicadorEscala = 1.8f;
+    public float suavidadEscala = 15f;
+
+    [Header("Aviso Tutorial (Opcional - Dejar vacío en otros niveles)")]
+    [SerializeField] private CanvasGroup mensajeEntregaTutorial;
+    [SerializeField] private float duracionMensajeVisible = 4.5f;
+    [SerializeField] private float duracionFadeMensaje = 0.45f;
 
     private bool jugadorEnZona = false;
     private bool minijuegoActivo = false;
+    private bool avisoEntregaMostrado = false;
     private int indiceSecuenciaActual = 0;
     private float temporizadorLetra = 0f;
     private KeyCode teclaActualRequerida;
 
     private float temporizadorFlash = 0f;
     private Color colorFlashActual;
-    private Vector2 posicionOriginalLetra; // Para guardar el centro
+    private Vector2 posicionOriginalLetra;
 
     private KeyCode[] teclasPosibles = { KeyCode.W, KeyCode.A, KeyCode.S, KeyCode.D, KeyCode.Q, KeyCode.R, KeyCode.F };
 
@@ -43,12 +50,19 @@ public class DrinkingMinigame : MonoBehaviour
         qteText.gameObject.SetActive(false);
         pantallaFlash.gameObject.SetActive(false);
 
-        // Guardamos la posición central original del texto en la UI
+        if (mensajeEntregaTutorial != null)
+        {
+            mensajeEntregaTutorial.alpha = 0f;
+            mensajeEntregaTutorial.gameObject.SetActive(false);
+        }
+
         posicionOriginalLetra = qteText.rectTransform.anchoredPosition;
     }
 
     void Update()
     {
+        if (CinematicaIntroNivel.EnCinematica || TutorialManager.JugadorCongelado) return;
+
         if (jugadorEnZona && !minijuegoActivo && Input.GetKeyDown(KeyCode.E))
         {
             IniciarMinijuego();
@@ -60,7 +74,6 @@ public class DrinkingMinigame : MonoBehaviour
             ManejarQTE();
         }
 
-        // Lógica del desvanecimiento de pantalla
         if (temporizadorFlash > 0)
         {
             temporizadorFlash -= Time.deltaTime;
@@ -76,10 +89,8 @@ public class DrinkingMinigame : MonoBehaviour
             }
         }
 
-        // Lógica del "Latido" (Pop) de la letra
         if (qteText.gameObject.activeSelf)
         {
-            // Reduce progresivamente la escala actual hacia Vector3.one (1, 1, 1)
             qteText.transform.localScale = Vector3.Lerp(qteText.transform.localScale, Vector3.one, Time.deltaTime * suavidadEscala);
         }
     }
@@ -108,14 +119,11 @@ public class DrinkingMinigame : MonoBehaviour
         qteText.text = teclaActualRequerida.ToString();
         qteText.gameObject.SetActive(true);
 
-        // 1. Aleatorizar posición basada en la original
         Vector2 desplazamientoAleatorio = Random.insideUnitCircle * radioMovimiento;
         qteText.rectTransform.anchoredPosition = posicionOriginalLetra + desplazamientoAleatorio;
 
-        // 2. Darle el salto de escala (el Update se encargará de achicarlo suavemente)
         qteText.transform.localScale = Vector3.one * multiplicadorEscala;
 
-        // Reiniciar transparencia
         Color c = qteText.color;
         c.a = 1f;
         qteText.color = c;
@@ -144,7 +152,6 @@ public class DrinkingMinigame : MonoBehaviour
 
             if (Input.GetKeyDown(teclaActualRequerida))
             {
-                // 3. Flash verde en CADA pulsación correcta
                 MostrarFlash(colorExito);
                 indiceSecuenciaActual++;
                 SiguienteLetra();
@@ -161,9 +168,44 @@ public class DrinkingMinigame : MonoBehaviour
         minijuegoActivo = false;
         qteText.gameObject.SetActive(false);
 
-        // Ya no ponemos MostrarFlash aquí, porque se llamó justo antes al presionar la última tecla correcta.
-
         Instantiate(tragoPrefab, puntoDeSpawnTrago.position, Quaternion.identity);
+
+        if (!avisoEntregaMostrado && mensajeEntregaTutorial != null)
+        {
+            avisoEntregaMostrado = true;
+            StartCoroutine(MostrarAvisoEntrega());
+        }
+    }
+
+    private IEnumerator MostrarAvisoEntrega()
+    {
+        mensajeEntregaTutorial.alpha = 0f;
+        mensajeEntregaTutorial.gameObject.SetActive(true);
+
+        // Fade In
+        float tiempo = 0f;
+        while (tiempo < duracionFadeMensaje)
+        {
+            tiempo += Time.deltaTime;
+            mensajeEntregaTutorial.alpha = Mathf.Clamp01(tiempo / duracionFadeMensaje);
+            yield return null;
+        }
+        mensajeEntregaTutorial.alpha = 1f;
+
+        // Tiempo en pantalla
+        yield return new WaitForSeconds(duracionMensajeVisible);
+
+        // Fade Out
+        tiempo = 0f;
+        while (tiempo < duracionFadeMensaje)
+        {
+            tiempo += Time.deltaTime;
+            mensajeEntregaTutorial.alpha = 1f - Mathf.Clamp01(tiempo / duracionFadeMensaje);
+            yield return null;
+        }
+
+        mensajeEntregaTutorial.alpha = 0f;
+        mensajeEntregaTutorial.gameObject.SetActive(false);
     }
 
     void PerderMinijuego()
